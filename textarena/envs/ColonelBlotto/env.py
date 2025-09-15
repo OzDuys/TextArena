@@ -61,11 +61,16 @@ class ColonelBlottoEnv(ta.Env):
         validation_result = self._validate_allocation(allocation_dict)
         
         if validation_result != "Allocation is good.":
+            # Turn-level shaping: penalize invalid submissions slightly
+            pid = self.state.current_player_id
+            self.state.step_info.setdefault("turn_shaping", {})[pid] = self.state.step_info.get("turn_shaping", {}).get(pid, 0.0) - 0.05
             self.state.set_invalid_move(reason=validation_result)
             return
             
         # Process valid allocation
         player_id = self.state.current_player_id
+        # Turn-level shaping: small positive for submitting a valid allocation
+        self.state.step_info.setdefault("turn_shaping", {})[player_id] = self.state.step_info.get("turn_shaping", {}).get(player_id, 0.0) + 0.02
         for field in self.state.game_state['fields']:
             field[f'player_{player_id}_units'] = allocation_dict[field['name']]
             self.state.game_state['player_states'][player_id]['current_allocation'][field['name']] = allocation_dict[field['name']]
@@ -128,9 +133,17 @@ class ColonelBlottoEnv(ta.Env):
         p0_allocations = ", ".join(f"{field['name']}: {field['player_0_units']:<2}" for field in self.state.game_state["fields"])
         p1_allocations = ", ".join(f"{field['name']}: {field['player_1_units']:<2}" for field in self.state.game_state["fields"])
         message = f"\nRound {self.state.game_state['current_round']}\nCommander Alpha allocated: {p0_allocations}\nCommander Beta allocated:  {p1_allocations}\n"
-        if p0_wins > p1_wins:   message += f"Winner: Commander Alpha";  self.state.game_state['scores'][0] += 1
-        elif p0_wins < p1_wins: message += f"Winner: Commander Beta";   self.state.game_state['scores'][1] += 1
-        else:                   message += f"Tie!"
+        if p0_wins > p1_wins:
+            message += f"Winner: Commander Alpha";  self.state.game_state['scores'][0] += 1
+            # Turn-level shaping: small win/loss signal on round resolution
+            self.state.step_info.setdefault("turn_shaping", {})[0] = self.state.step_info.get("turn_shaping", {}).get(0, 0.0) + 0.1
+            self.state.step_info.setdefault("turn_shaping", {})[1] = self.state.step_info.get("turn_shaping", {}).get(1, 0.0) - 0.1
+        elif p0_wins < p1_wins:
+            message += f"Winner: Commander Beta";   self.state.game_state['scores'][1] += 1
+            self.state.step_info.setdefault("turn_shaping", {})[1] = self.state.step_info.get("turn_shaping", {}).get(1, 0.0) + 0.1
+            self.state.step_info.setdefault("turn_shaping", {})[0] = self.state.step_info.get("turn_shaping", {}).get(0, 0.0) - 0.1
+        else:
+            message += f"Tie!"
         self.state.add_observation(message=message, observation_type=ta.ObservationType.GAME_MESSAGE)
 
         # increment round counter

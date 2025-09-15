@@ -74,6 +74,9 @@ class CodenamesEnv(ta.Env):
                 # check that clue word is not a word/ subset of word on the board
                 if any(word in board_word or board_word in word for board_word in self.board.keys()):
                     # if current team said a subset to cheat then the other team automatically wins
+                    # Turn-level shaping: penalize invalid/cheating clue
+                    pid = player_id
+                    self.state.step_info.setdefault("turn_shaping", {})[pid] = self.state.step_info.get("turn_shaping", {}).get(pid, 0.0) - 0.1
                     self.state.set_winners(player_ids=[0, 1] if current_team == "B" else [2, 3], reason=f"Player {player_id} mentioned a clue that is a subset/ exact match of words on the board.")
                     if self.state.check_turn_limit(): self._resolve_game()
                     return self.state.step()
@@ -82,12 +85,16 @@ class CodenamesEnv(ta.Env):
                 self.state.game_state["last_clue"] = word
                 self.state.game_state["last_number"] = number
                 self.state.game_state["remaining_guesses"] = number + 1 # Operatives can make up to N+1 guesses
+                # Turn-level shaping: small positive for valid clue
+                self.state.step_info.setdefault("turn_shaping", {})[player_id] = self.state.step_info.get("turn_shaping", {}).get(player_id, 0.0) + 0.02
                 self.state.add_observation(message=f"Spymaster of {'Red' if current_team=='R' else 'Blue'} team, Player {player_id}, submitted [{word} {number}].", observation_type=ta.ObservationType.GAME_ACTION_DESCRIPTION)
                 self._rotate_player_by_logic() 
                 self.state.add_observation(to_id=self.state.current_player_id, message=self._render_player_view(), observation_type=ta.ObservationType.GAME_BOARD)
                 if self.state.check_turn_limit(): self._resolve_game()
                 return self.state.step()
             else:
+                # Turn-level shaping: penalize invalid clue
+                self.state.step_info.setdefault("turn_shaping", {})[player_id] = self.state.step_info.get("turn_shaping", {}).get(player_id, 0.0) - 0.05
                 self.state.add_observation(message=f"Spymaster of {'Red' if current_team=='R' else 'Blue'} team, Player {player_id}, did not provide a valid clue. The teams turn will be skipped.", observation_type=ta.ObservationType.GAME_MESSAGE)
                 self._rotate_player_by_logic(skip_guessing=True); self.state.add_observation(to_id=self.state.current_player_id, message=self._render_player_view(), observation_type=ta.ObservationType.GAME_BOARD)
                 if self.state.check_turn_limit(): self._resolve_game()
@@ -100,6 +107,8 @@ class CodenamesEnv(ta.Env):
                 guessed_word = match.group(1).lower()
 
                 if guessed_word == "pass":
+                    # Turn-level shaping: slight negative for passing to avoid stalling
+                    self.state.step_info.setdefault("turn_shaping", {})[player_id] = self.state.step_info.get("turn_shaping", {}).get(player_id, 0.0) - 0.01
                     self._rotate_player_by_logic(done_guessing=True); self.state.add_observation(to_id=self.state.current_player_id, message=self._render_player_view(), observation_type=ta.ObservationType.GAME_BOARD)
                     if self.state.check_turn_limit(): self._resolve_game()
                     return self.state.step()
@@ -107,6 +116,8 @@ class CodenamesEnv(ta.Env):
                 # check 0: if guessed word exists on the board
                 if guessed_word not in self.board or guessed_word in self.state.game_state["guessed_words"]:
                     self.state.add_observation(message=f"Operator of {'Red' if current_team=='R' else 'Blue'} team, Player {player_id}, did not provide a valid guess. The teams turn will be skipped.", observation_type=ta.ObservationType.GAME_MESSAGE)
+                    # Turn-level shaping: penalize invalid guess
+                    self.state.step_info.setdefault("turn_shaping", {})[player_id] = self.state.step_info.get("turn_shaping", {}).get(player_id, 0.0) - 0.05
                     self._rotate_player_by_logic(done_guessing=True); self.state.add_observation(to_id=self.state.current_player_id, message=self._render_player_view(), observation_type=ta.ObservationType.GAME_BOARD)
                     if self.state.check_turn_limit(): self._resolve_game()
                     return self.state.step()
@@ -115,12 +126,16 @@ class CodenamesEnv(ta.Env):
 
                 # check 2: if guessed word is the assassin word
                 if self.board[guessed_word] == "A": # the other team wins
+                    # Turn-level shaping: strong penalty for assassin
+                    self.state.step_info.setdefault("turn_shaping", {})[player_id] = self.state.step_info.get("turn_shaping", {}).get(player_id, 0.0) - 0.2
                     self.state.set_winners(player_ids=[2, 3] if current_team == "R" else [0, 1], reason=f"Player {player_id} selected the assassin word.")
                     if self.state.check_turn_limit(): self._resolve_game()
                     return self.state.step()
                 
                 # check 3: if guessed word is correct
                 elif self.board[guessed_word] == current_team:
+                    # Turn-level shaping: positive for correct guess
+                    self.state.step_info.setdefault("turn_shaping", {})[player_id] = self.state.step_info.get("turn_shaping", {}).get(player_id, 0.0) + 0.05
                     # Check if all words of the current team are guessed
                     if all(word in self.state.game_state["guessed_words"] for word, team in self.board.items() if team == current_team):
                         self.state.set_winners(player_ids=[0, 1] if current_team == "R" else [2, 3], reason=f"Player {player_id} guessed all their team's words!")
@@ -140,6 +155,8 @@ class CodenamesEnv(ta.Env):
                         return self.state.step()
                     opponent_team_name = "Red" if opponent_team == "R" else "Blue"
                     self.state.add_observation(message=f"Operator of {'Red' if current_team=='R' else 'Blue'} team, Player {player_id}, wrongly guessed [{guessed_word}]. It is a {opponent_team_name + ' Team' if self.board[guessed_word]==opponent_team else 'Neutral'} word.", observation_type=ta.ObservationType.GAME_MESSAGE)
+                    # Turn-level shaping: negative for wrong guess
+                    self.state.step_info.setdefault("turn_shaping", {})[player_id] = self.state.step_info.get("turn_shaping", {}).get(player_id, 0.0) - 0.05
                     self.state.game_state["remaining_guesses"] = 0
                     if self.state.game_state["remaining_guesses"] <= 0:  self._rotate_player_by_logic(done_guessing=True); self.state.game_state["remaining_guesses"] = 0 
                     self.state.add_observation(to_id=self.state.current_player_id, message=self._render_player_view(), observation_type=ta.ObservationType.GAME_BOARD)

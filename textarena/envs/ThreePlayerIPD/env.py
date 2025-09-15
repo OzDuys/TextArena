@@ -53,6 +53,9 @@ class ThreePlayerIPDEnv(ta.Env):
         for pid in range(self.state.num_players):
             if pid != cid:
                 self.state.add_observation(from_id=cid, to_id=pid, message=self._clean_message(msg), observation_type=ta.ObservationType.PLAYER_ACTION)
+        # Turn-level shaping: small positive for participating in conversation (non-empty message)
+        if isinstance(msg, str) and msg.strip():
+            self.state.step_info.setdefault("turn_shaping", {})[cid] = self.state.step_info.get("turn_shaping", {}).get(cid, 0.0) + 0.01
 
         # increment counter after the last speaker
         if cid == self.state.num_players - 1:
@@ -66,11 +69,15 @@ class ThreePlayerIPDEnv(ta.Env):
         cid = self.state.current_player_id
         gs = self.state.game_state
         # parse all valid tokens
-        for pid_str, choice in self.token_pat.findall(msg):
+        parsed = list(self.token_pat.findall(msg))
+        for pid_str, choice in parsed:
             tgt = int(pid_str)
             if tgt == cid or tgt not in gs["decisions"][cid]:
                 continue  # ignore bad ids / self-targets
             gs["decisions"][cid][tgt] = ("defect" if choice.lower().startswith("d") else "cooperate")
+        # Turn-level shaping: reward making valid decisions (at least one parsed)
+        if parsed:
+            self.state.step_info.setdefault("turn_shaping", {})[cid] = self.state.step_info.get("turn_shaping", {}).get(cid, 0.0) + 0.02
         gs["acted"][cid] = True  # player has taken their decision turn
 
         # When every player has *acted* once, resolve round.
